@@ -1,0 +1,758 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>GreatSoccer</title>
+<script src="https://aframe.io/releases/1.5.0/aframe.min.js"></script>
+<script>
+
+// Gorilla Tag style movement: push off the ground with your hands
+const BOOST = 1.4;      // higher = faster
+const MAX_SPEED = 8;    // metres per second
+function floorAt(x, z) { return Math.abs(x) < 2 && Math.abs(z) < 0.5 ? 0.8 : 0; }
+// dash: A or X button
+const DASH_SPEED = 14;     // metres per second
+const DASH_TIME = 0.3;     // seconds
+const DASH_COOLDOWN = 6.7; // seconds
+function dash() {
+  const scene = document.querySelector('a-scene'), move = scene.components.gorilla;
+  const game = scene.components.game;
+  // not ready yet, or in a penalty shootout
+  if (move.cooldown > 0 || game.pens) return;
+  const look = new THREE.Vector3(0, 0, -1).applyQuaternion(document.querySelector('#head').object3D.getWorldQuaternion(new THREE.Quaternion()));
+  look.y = 0;
+  if (!look.lengthSq()) return;
+  look.normalize().multiplyScalar(DASH_SPEED);
+  move.vel.set(look.x, 0, look.z);
+  move.dashing = DASH_TIME;
+  move.cooldown = DASH_COOLDOWN;
+}
+AFRAME.registerComponent('dash-button', {
+  init() { ['abuttondown', 'xbuttondown'].forEach(n => this.el.addEventListener(n, dash)); }
+});
+AFRAME.registerComponent('gorilla', {
+  init() { this.vel = new THREE.Vector3(); this.last = {}; this.dashing = 0; this.cooldown = 0; },
+  tick(time, ms) {
+    const dt = Math.min(ms, 50) / 1000;
+    if (!dt) return;
+    const rig = document.querySelector('#rig').object3D;
+    const push = new THREE.Vector3();
+    let planted = 0;
+    if (this.el.is('vr-mode')) ['left', 'right'].forEach(id => {
+      const hand = document.getElementById(id).object3D.position;
+      const x = rig.position.x + hand.x, z = rig.position.z + hand.z;
+      const down = hand.lengthSq() > 0 && rig.position.y + hand.y < floorAt(x, z) + 0.12;
+      if (down && this.last[id]) { push.add(this.last[id].clone().sub(hand)); planted++; }
+      this.last[id] = down ? hand.clone() : null;
+    });
+    // count down the dash and show when it is ready
+    this.cooldown = Math.max(0, this.cooldown - ms / 1000);
+    const meter = document.querySelector('#dash');
+    const status = this.cooldown > 0 ? 'Dash in ' + this.cooldown.toFixed(1) : 'DASH READY';
+    if (status !== this.status) { this.status = status; meter.setAttribute('value', status); }
+    if (this.dashing > 0) {
+      const step = Math.min(dt, this.dashing);
+      this.dashing -= step;
+      rig.position.addScaledVector(this.vel, step);
+    } else if (planted) {
+      push.multiplyScalar(BOOST / planted);
+      this.vel.copy(push).divideScalar(dt).clampLength(0, MAX_SPEED);
+      rig.position.addScaledVector(this.vel, dt);
+    } else {
+      this.vel.y -= 9.8 * dt;
+      rig.position.addScaledVector(this.vel, dt);
+    }
+    const head = document.querySelector('#head').object3D.position;
+    const floor = floorAt(rig.position.x + head.x, rig.position.z + head.z);
+    if (rig.position.y <= floor) {
+      rig.position.y = floor;
+      this.vel.y = Math.max(this.vel.y, 0);
+      const slow = Math.max(0, 1 - 6 * dt);
+      if (!planted && this.dashing <= 0) { this.vel.x *= slow; this.vel.z *= slow; }
+    }
+  }
+});
+
+// profile is saved in this browser only
+let stats = { id: 'GS' + Math.floor(1000000 + Math.random() * 9000000), goals: 0, own: 0, coins: 0 };
+let showingMail = false;
+try { Object.assign(stats, JSON.parse(localStorage.getItem('greatsoccer'))); } catch (e) {}
+function saveProfile() { try { localStorage.setItem('greatsoccer', JSON.stringify(stats)); } catch (e) {} }
+saveProfile();
+// weekly wins start again every Monday (UTC)
+function checkWeek() {
+  const week = Math.floor((Date.now() / 86400000 + 3) / 7);
+  if (stats.week !== week) { stats.week = week; stats.weekWins = 0; saveProfile(); }
+}
+function showBoard() {
+  checkWeek();
+  const name = cleanName(stats.name || 'Light'), n = stats.weekWins;
+  document.querySelector('#first').setAttribute('value', n ? name + '\n' + getRank().name + '\n' + n + (n === 1 ? ' win' : ' wins') : 'Open spot');
+  document.querySelector('#ranks').setAttribute('value',
+    'WEEKLY LEADERBOARD\n\n' + (n ? '1.  ' + name + ' [' + getRank().name + ']  -  ' + n : '1.  ---') + '\n2.  ---\n3.  ---\n\n3 minutes or first to 5');
+}
+function buildPodium() {
+  const scene = document.querySelector('a-scene');
+  function add(tag, attrs) {
+    const e = document.createElement(tag);
+    Object.entries(attrs).forEach(([k, v]) => e.setAttribute(k, v));
+    scene.appendChild(e);
+    return e;
+  }
+  [[0, 4.2, '1'], [-1.8, 3.6, '2'], [1.8, 3.2, '3']].forEach(([x, h, n]) => {
+    add('a-box', { position: `${x} ${h / 2} -8`, width: 1.8, height: h, depth: 1, color: '#b08d0a' });
+    add('a-text', { value: n, align: 'center', position: `${x} ${h - 0.4} -7.49`, width: 12, color: '#ffffff' });
+    const label = add('a-text', { value: 'Open spot', align: 'center', position: `${x} ${h + 0.5} -7.5`, width: 5, color: '#10231a' });
+    if (n === '1') label.id = 'first';
+  });
+  add('a-text', { value: 'Weekly Top 3', align: 'center', position: '0 5.7 -8', width: 12, color: '#10231a' });
+  add('a-plane', { position: '5 3 -7', rotation: '0 -25 0', width: 3.2, height: 2.6, color: '#ffffff' });
+  const list = add('a-text', { id: 'ranks', value: '', align: 'center', position: '5 3 -6.95', rotation: '0 -25 0', width: 3.6, color: '#10231a' });
+  list.addEventListener('loaded', showBoard);
+}
+
+// every win is worth 3 rank points
+const RANKS = [['Bronze', 0, '#b06a2c'], ['Silver', 45, '#9aa5b1'], ['Gold', 90, '#e0a800'],
+  ['Diamond', 99, '#3d8bff'], ['Champion', 144, '#b23ad0']];
+function getRank() {
+  const points = (stats.wins || 0) * 3;
+  const i = RANKS.filter(r => points >= r[1]).length - 1, up = RANKS[i + 1];
+  if (!up) return { name: RANKS[i][0], color: RANKS[i][2], next: points + ' points (top rank)' };
+  // Gold has only one level
+  if (RANKS[i][0] === 'Gold') return { name: 'Gold 1', color: RANKS[i][2], next: points + '/' + up[1] + ' to ' + up[0] + ' 1' };
+  // the other ranks are split into divisions 1 to 5
+  const step = (up[1] - RANKS[i][1]) / 5, div = Math.floor((points - RANKS[i][1]) / step) + 1;
+  const goal = RANKS[i][1] + div * step;
+  return { name: RANKS[i][0] + ' ' + div, color: RANKS[i][2], next: points + '/' + goal + ' to ' + (div < 5 ? RANKS[i][0] + ' ' + (div + 1) : up[0] + ' 1') };
+}
+
+// ranked results (real players only): a win counts, a loss drops you 2 ranks
+// each rank step (like Silver 3 to Silver 2) is 3 wins
+function rankedResult(won) {
+  checkWeek();
+  if (won) { stats.wins = (stats.wins || 0) + 1; stats.weekWins++; }
+  else stats.wins = Math.max(0, Math.floor((stats.wins || 0) / 3) - 2) * 3;
+  saveProfile(); showBoard();
+}
+
+// fence around the lobby, and a Back to Lobby button beside the pitch
+function buildLobbyExit() {
+  const scene = document.querySelector('a-scene');
+  function add(parent, tag, attrs) {
+    const e = document.createElement(tag);
+    Object.entries(attrs).forEach(([k, v]) => e.setAttribute(k, v));
+    parent.appendChild(e);
+    return e;
+  }
+  [[0, -11, 28, .3], [0, 9, 28, .3], [-14, -1, .3, 20], [14, -1, .3, 20]].forEach(([x, z, w, d]) =>
+    add(scene, 'a-box', { position: `${x} 0.5 ${z}`, width: w, height: 1, depth: d, color: '#2d7dff' }));
+  const b = add(scene, 'a-plane', { class: 'btn', position: '-3 1.8 -113', rotation: '0 25 0', width: 1.8, height: 0.5, color: '#c0262d' });
+  add(b, 'a-text', { value: 'Back to Lobby', align: 'center', position: '0 0 0.01', width: 3, color: '#ffffff' });
+  b.addEventListener('click', toSpawn);
+}
+
+// rank boards: Bronze, Silver, Gold with Diamond, and Champion
+function buildRankBoard() {
+  const scene = document.querySelector('a-scene');
+  function add(parent, tag, attrs) {
+    const e = document.createElement(tag);
+    Object.entries(attrs).forEach(([k, v]) => e.setAttribute(k, v));
+    parent.appendChild(e);
+    return e;
+  }
+  // each column is [rank, color, wins needed for level 1, number of levels]
+  [[3.2, 'BRONZE', [['Bronze', '#b06a2c', 0, 5]]],
+   [1.2, 'SILVER', [['Silver', '#9aa5b1', 15, 5]]],
+   [-1.4, 'GOLD + DIAMOND', [['Gold', '#e0a800', 30, 1], ['Diamond', '#3d8bff', 33, 5]]],
+   [-4, 'CHAMPION', [['Champion', '#b23ad0', 48, 1]]]].forEach(([z, title, columns]) => {
+    const wide = columns.length > 1 ? 2.8 : 1.7;
+    const board = add(scene, 'a-entity', { position: `-7 2.3 ${z}`, rotation: '0 90 0' });
+    add(board, 'a-plane', { width: wide, height: 2.8, color: '#ffffff' });
+    add(board, 'a-text', { value: title, align: 'center', position: '0 1.2 0.02', width: 2.8, color: '#10231a' });
+    columns.forEach(([name, color, start, levels], col) => {
+      for (let i = 0; i < levels; i++) {
+        const x = (col - (columns.length - 1) / 2) * 1.3, y = 0.85 - i * 0.44;
+        const label = name === 'Champion' ? name : name + ' ' + (i + 1);
+        add(board, 'a-circle', { position: `${x} ${y} 0.02`, radius: 0.11, segments: 6, color });
+        add(board, 'a-text', { value: label + '\n' + (start + i * 3) + ' wins', align: 'center', position: `${x} ${y - 0.23} 0.02`, width: 1.8, color: '#10231a' });
+      }
+    });
+  });
+}
+
+// ---- shop ----
+const SHOP = {
+  Hats: [['cap', 'Red Cap', 30, '#e8483f'], ['top', 'Top Hat', 60, '#222222'], ['crown', 'Gold Crown', 150, '#ffd23f'], ['party', 'Party Hat', 40, '#ff4fa3'], ['wizard', 'Wizard Hat', 90, '#4b2fa8']],
+  Glasses: [['shades', 'Shades', 30, '#111111'], ['redg', 'Red Glasses', 30, '#e8483f'], ['visor', 'Neon Visor', 80, '#39ff88'], ['star', 'Gold Glasses', 100, '#ffd23f'], ['heart', 'Heart Glasses', 60, '#ff2f6d']],
+  Tails: [['fox', 'Fox Tail', 50, '#e8791f'], ['cat', 'Cat Tail', 50, '#333333'], ['dragon', 'Dragon Tail', 120, '#2f9e55'], ['rainbow', 'Pink Tail', 80, '#ff4fa3'], ['wolf', 'Wolf Tail', 100, '#7d8590']],
+  Skins: [['blue', 'Blue Skin', 40, '#2d7dff'], ['lava', 'Lava Skin', 80, '#ff4b1f'], ['ghost', 'Ghost Skin', 100, '#e8f6ff'], ['gold', 'Gold Skin', 200, '#e0a800'],
+    ['gorillas', 'Gorilla', 60, '#3b3b42'], ['panda', 'Panda', 100, '#f5f5f5'], ['tiger', 'Tiger', 120, '#f28c28'], ['frog', 'Frog', 80, '#4cbb3a'],
+    ['penguin', 'Penguin', 90, '#1c2333'], ['bunny', 'Bunny', 80, '#e9dccb'], ['lion', 'Lion', 150, '#e3a846'],
+    ['purple', 'Purple Skin', 50, '#8a3fd1'], ['pinks', 'Pink Skin', 50, '#ff7ab8'], ['shark', 'Shark Skin', 130, '#5b7f99']],
+  Balls: [['earth', 'Earth Ball', 0, '#1f6fd1'], ['orange', 'Orange Ball', 20, '#ff8c1a'], ['neon', 'Neon Ball', 50, '#39ff88'], ['galaxy', 'Galaxy Ball', 100, '#6b2fd9'], ['goldb', 'Gold Ball', 150, '#ffd23f'],
+    ['redb', 'Fire Ball', 30, '#e8231f'], ['iceb', 'Ice Ball', 60, '#9fe8ff'], ['pinkb', 'Bubblegum Ball', 40, '#ff6fc1'],
+    ['night', 'Midnight Ball', 70, '#14213d'], ['lime', 'Lime Ball', 40, '#b8e600'], ['diamond', 'Diamond Ball', 250, '#4ff0ff'],
+    ['rainbowb', 'Rainbow Ball', 200, '#ff3b3b']]
+};
+function make(parent, tag, attrs) {
+  const e = document.createElement(tag);
+  Object.entries(attrs).forEach(([k, v]) => e.setAttribute(k, v));
+  parent.appendChild(e);
+  return e;
+}
+// the Earth Ball picture is drawn here from rough [longitude, latitude] outlines
+const LAND = [
+  [[-168,66],[-140,70],[-95,72],[-80,62],[-55,52],[-70,43],[-81,25],[-97,26],[-97,16],[-83,9],[-105,20],[-124,40],[-132,55],[-152,59]],
+  [[-80,9],[-60,10],[-35,-6],[-40,-22],[-58,-38],[-68,-55],[-74,-45],[-70,-18],[-81,-5]],
+  [[-17,15],[-6,36],[11,37],[32,31],[43,12],[51,11],[40,-15],[28,-33],[18,-34],[9,4],[-8,5]],
+  [[-10,36],[-9,43],[-2,48],[8,54],[5,60],[28,71],[70,73],[110,76],[180,68],[162,60],[140,54],[122,38],[121,25],[105,10],[98,8],[90,22],[80,8],[72,20],[57,25],[43,12],[35,30],[27,37],[22,37],[12,44],[3,43]],
+  [[113,-22],[130,-12],[142,-11],[153,-27],[146,-39],[131,-32],[115,-34]],
+  [[-52,60],[-22,70],[-25,82],[-60,81],[-55,70]],
+  [[44,-25],[50,-15],[49,-12],[44,-17]]
+];
+let earthPicture = null;
+function earthTexture() {
+  if (earthPicture) return earthPicture;
+  const c = document.createElement('canvas'); c.width = 1024; c.height = 512;
+  const g = c.getContext('2d'), X = lon => (lon + 180) / 360 * 1024, Y = lat => (90 - lat) / 180 * 512;
+  g.fillStyle = '#1f6fd1'; g.fillRect(0, 0, 1024, 512);
+  LAND.forEach(shape => {
+    g.beginPath(); shape.forEach(([lon, lat]) => g.lineTo(X(lon), Y(lat))); g.closePath();
+    g.fillStyle = '#3e9b46'; g.fill(); g.strokeStyle = '#d8c98a'; g.lineWidth = 3; g.stroke();
+  });
+  // deserts, ice caps and clouds
+  function blob(lon, lat, w, h, color) { g.fillStyle = color; g.beginPath(); g.ellipse(X(lon), Y(lat), w, h, 0, 0, 7); g.fill(); }
+  blob(12, 22, 60, 20, '#d9b86a'); blob(46, 23, 24, 18, '#d9b86a'); blob(134, -24, 36, 18, '#c99a55');
+  g.fillStyle = '#f4f8ff'; g.fillRect(0, 0, 1024, 22); g.fillRect(0, 472, 1024, 40);
+  [[-140,25],[-40,35],[-20,-20],[75,-35],[160,15],[100,50],[-110,-45]].forEach(([lon, lat]) => {
+    blob(lon, lat, 55, 7, 'rgba(255,255,255,.55)'); blob(lon + 12, lat + 4, 32, 8, 'rgba(255,255,255,.45)');
+  });
+  earthPicture = new THREE.CanvasTexture(c);
+  earthPicture.colorSpace = THREE.SRGBColorSpace;
+  return earthPicture;
+}
+// ears, faces and markings for the animal skins
+function animal(model, id) {
+  const ball = (x, y, z, r, color) => make(model, 'a-sphere', { position: `${x} ${y} ${z}`, radius: r, color });
+  const cone = (x, y, z, r, h, color) => make(model, 'a-cone', { position: `${x} ${y} ${z}`, 'radius-bottom': r, height: h, color });
+  const both = fn => [-1, 1].forEach(fn);
+  if (id === 'shark') { cone(0, 1.88, -0.05, 0.12, 0.3, '#5b7f99'); cone(0, 0.95, -0.4, 0.13, 0.35, '#5b7f99').setAttribute('rotation', '-60 0 0'); ball(0, 0.75, 0.14, 0.23, '#eef4f8');
+    [-0.1, -0.035, 0.035, 0.1].forEach(x => cone(x, 1.35, 0.28, 0.025, 0.06, '#ffffff').setAttribute('rotation', '180 0 0')); }
+  if (id === 'gorillas') { both(k => ball(k * 0.29, 1.48, 0, 0.08, '#6b5a55')); ball(0, 1.37, 0.22, 0.13, '#8d7a72'); ball(0, 0.8, 0.14, 0.23, '#8d7a72'); }
+  if (id === 'panda') { both(k => { ball(k * 0.22, 1.69, 0, 0.1, '#111111'); ball(k * 0.1, 1.5, 0.235, 0.075, '#111111'); ball(k * 0.1, 1.51, 0.3, 0.025, '#ffffff'); }); ball(0, 1.37, 0.28, 0.045, '#111111'); }
+  if (id === 'tiger') { both(k => cone(k * 0.19, 1.73, 0, 0.09, 0.17, '#f28c28')); ball(0, 1.37, 0.23, 0.1, '#ffffff'); ball(0, 1.4, 0.32, 0.035, '#111111');
+    [0.55, 0.75, 0.95].forEach(y => make(model, 'a-torus', { position: `0 ${y} 0`, rotation: '90 0 0', radius: 0.32, 'radius-tubular': 0.025, color: '#1a1a1a' })); }
+  if (id === 'frog') { both(k => { ball(k * 0.16, 1.7, 0.1, 0.11, '#4cbb3a'); ball(k * 0.16, 1.71, 0.2, 0.05, '#111111'); }); ball(0, 0.75, 0.14, 0.23, '#d8f29a'); }
+  if (id === 'penguin') { ball(0, 0.78, 0.13, 0.25, '#ffffff'); cone(0, 1.4, 0.34, 0.07, 0.16, '#ff9d1c').setAttribute('rotation', '90 0 0'); both(k => ball(k * 0.18, 0.28, 0.2, 0.11, '#ff9d1c')); }
+  if (id === 'bunny') { both(k => { make(model, 'a-cylinder', { position: `${k * 0.12} 1.9 0`, radius: 0.065, height: 0.4, color: '#e9dccb' }); ball(k * 0.12, 2.1, 0, 0.065, '#e9dccb'); }); ball(0, 1.4, 0.3, 0.04, '#ff7ab8'); }
+  if (id === 'lion') { make(model, 'a-torus', { position: '0 1.45 0.02', radius: 0.32, 'radius-tubular': 0.11, color: '#8a4b14' }); ball(0, 1.37, 0.24, 0.1, '#f6dfae'); ball(0, 1.4, 0.33, 0.035, '#3a1f0d'); }
+}
+// Bronze plays on an outdoor turf field: mowed stripes, white lines, trees, sun and clouds
+function buildBronzeField() {
+  const scene = document.querySelector('a-scene');
+  const field = make(scene, 'a-entity', {});
+  for (let i = 0; i < 10; i++)
+    make(field, 'a-plane', { rotation: '-90 0 0', position: `0 0.02 ${-113 - i * 2}`, width: 16, height: 2, color: i % 2 ? '#2f8f3f' : '#3aa84b' });
+  const line = (x, z, w, d) => make(field, 'a-plane', { rotation: '-90 0 0', position: `${x} 0.03 ${z}`, width: w, height: d, color: '#ffffff' });
+  line(0, -122, 16, 0.12);
+  [-1, 1].forEach(k => { line(0, -122 + k * 7, 8, 0.12); line(-4, -122 + k * 8.5, 0.12, 3); line(4, -122 + k * 8.5, 0.12, 3); });
+  make(field, 'a-ring', { rotation: '-90 0 0', position: '0 0.03 -122', 'radius-inner': 2.4, 'radius-outer': 2.52, color: '#ffffff' });
+  [-14, 14].forEach(x => [-108, -116, -124, -132, -139].forEach(z => {
+    make(field, 'a-cylinder', { position: `${x} 1 ${z}`, radius: 0.3, height: 2, color: '#7a4a24' });
+    make(field, 'a-sphere', { position: `${x} 3 ${z}`, radius: 1.5, color: '#2f7d32' });
+  }));
+  make(field, 'a-sphere', { position: '-30 35 -170', radius: 5, material: 'shader: flat; color: #ffe566' });
+  [[-15, 18, -150], [12, 22, -160], [25, 17, -130]].forEach(([x, y, z]) => [-2, 0, 2].forEach(d =>
+    make(field, 'a-sphere', { position: `${x + d} ${y + (d ? 0 : 0.8)} ${z}`, radius: 2, material: 'shader: flat; color: #ffffff' })));
+  const show = () => field.setAttribute('visible', getRank().name.startsWith('Bronze'));
+  scene.addEventListener('goal-scored', show);
+  show();
+}
+// Silver plays in a stadium: stands full of fans on every side and floodlights
+function buildStadium() {
+  const scene = document.querySelector('a-scene');
+  const stadium = make(scene, 'a-entity', {});
+  const box = (parent, x, y, z, w, h, d, color) => make(parent, 'a-box', { position: `${x} ${y} ${z}`, width: w, height: h, depth: d, color });
+  const shirts = ['#e8483f', '#2d7dff', '#ffd23f', '#ffffff', '#c9ced6'];
+  // [centre x, centre z, turn, length]: each stand is built facing the pitch
+  [[-12, -122, 90, 26], [13, -122, -90, 26], [0, -137, 0, 22], [0, -105, 180, 22]].forEach(([x, z, turn, length]) => {
+    const stand = make(stadium, 'a-entity', { position: `${x} 0 ${z}`, rotation: `0 ${turn} 0` });
+    for (let row = 0; row < 4; row++) {
+      box(stand, 0, 0.5 + row * 0.5, -row * 1.1, length, 1 + row, 1.1, row % 2 ? '#8b929c' : '#a9b0ba');
+      for (let i = 0; i < length - 1; i += 1.4)
+        make(stand, 'a-sphere', { position: `${i - length / 2 + 0.8} ${1.3 + row} ${-row * 1.1}`, radius: 0.28, 'segments-width': 8, 'segments-height': 6, color: shirts[Math.floor(i * 3 + row) % shirts.length] });
+    }
+    box(stand, 0, 7, -3.8, length, 0.25, 3, '#4a515c');
+  });
+  [[-14, -137], [14, -137], [-14, -105], [14, -105]].forEach(([x, z]) => {
+    box(stadium, x, 5, z, 0.3, 10, 0.3, '#4a515c');
+    make(stadium, 'a-box', { position: `${x} 10.3 ${z}`, width: 2, height: 0.9, depth: 0.5, material: 'shader: flat; color: #fffbe0' });
+  });
+  const show = () => stadium.setAttribute('visible', getRank().name.startsWith('Silver'));
+  scene.addEventListener('goal-scored', show);
+  show();
+}
+let rainbowPicture = null;
+function rainbowTexture() {
+  if (rainbowPicture) return rainbowPicture;
+  const c = document.createElement('canvas'); c.width = 64; c.height = 252;
+  const g = c.getContext('2d');
+  ['#ff3b3b', '#ff9d1c', '#ffe23f', '#3fcf4a', '#2d7dff', '#8a3fd1'].forEach((color, i) => { g.fillStyle = color; g.fillRect(0, i * 42, 64, 42); });
+  rainbowPicture = new THREE.CanvasTexture(c);
+  rainbowPicture.colorSpace = THREE.SRGBColorSpace;
+  return rainbowPicture;
+}
+function worn(type) { return SHOP[type].find(item => item[0] === (stats.wear || {})[type]); }
+// redraw the model, your hands and the ball with what you have equipped
+function dress() {
+  const model = document.querySelector('#model');
+  model.innerHTML = '';
+  const skin = worn('Skins') ? worn('Skins')[3] : '#8a5a3b';
+  make(model, 'a-cylinder', { position: '0 0.75 0', radius: 0.32, height: 0.8, color: skin });
+  make(model, 'a-sphere', { position: '0 1.45 0', radius: 0.3, color: skin });
+  [-0.45, 0.45].forEach(x => make(model, 'a-sphere', { position: `${x} 0.7 0.05`, radius: 0.14, color: skin }));
+  [-0.1, 0.1].forEach(x => make(model, 'a-sphere', { position: `${x} 1.5 0.27`, radius: 0.045, color: '#000000' }));
+  if (worn('Skins')) animal(model, worn('Skins')[0]);
+  const hat = worn('Hats'), glasses = worn('Glasses'), tail = worn('Tails'), ball = worn('Balls');
+  if (hat) {
+    const c = hat[3];
+    if (hat[0] === 'party') make(model, 'a-cone', { position: '0 1.93 0', 'radius-bottom': 0.18, height: 0.4, color: c });
+    else if (hat[0] === 'wizard') {
+      make(model, 'a-cylinder', { position: '0 1.72 0', radius: 0.38, height: 0.04, color: c });
+      make(model, 'a-cone', { position: '0 2.04 0', 'radius-bottom': 0.23, height: 0.6, color: c });
+      make(model, 'a-sphere', { position: '0 2.36 0', radius: 0.05, color: '#ffd23f' });
+    }
+    else if (hat[0] === 'crown') {
+      make(model, 'a-cylinder', { position: '0 1.74 0', radius: 0.2, height: 0.1, color: c });
+      [-0.14, 0, 0.14].forEach(x => make(model, 'a-cone', { position: `${x} 1.86 0`, 'radius-bottom': 0.06, height: 0.15, color: c }));
+    } else {
+      const tall = hat[0] === 'top' ? 0.35 : 0.15;
+      make(model, 'a-cylinder', { position: `0 ${1.72 + tall / 2} 0`, radius: 0.2, height: tall, color: c });
+      make(model, 'a-cylinder', { position: `0 1.72 ${hat[0] === 'cap' ? 0.12 : 0}`, radius: 0.28, height: 0.04, color: c });
+    }
+  }
+  if (glasses) {
+    [-0.11, 0.11].forEach(x => {
+      if (glasses[0] !== 'heart') return make(model, 'a-box', { position: `${x} 1.5 0.32`, width: 0.17, height: 0.1, depth: 0.03, color: glasses[3] });
+      // a heart is two round tops and a point underneath
+      [-0.032, 0.032].forEach(d => make(model, 'a-sphere', { position: `${x + d} 1.52 0.32`, radius: 0.048, color: glasses[3] }));
+      make(model, 'a-cone', { position: `${x} 1.465 0.32`, rotation: '180 0 0', 'radius-bottom': 0.075, height: 0.09, color: glasses[3] });
+    });
+    make(model, 'a-box', { position: '0 1.52 0.32', width: 0.08, height: 0.02, depth: 0.02, color: glasses[3] });
+  }
+  if (tail) for (let i = 0; i < 6; i++)
+    make(model, 'a-sphere', { position: `${i * 0.1} ${0.45 + i * i * 0.025} ${-0.35 - i * 0.07}`, radius: 0.13 - i * 0.012, color: tail[3] });
+  ['left', 'right'].forEach(id => {
+    const hand = document.getElementById(id);
+    let glove = hand.querySelector('.glove');
+    if (!glove) glove = make(hand, 'a-sphere', { class: 'glove', radius: 0.05 });
+    glove.setAttribute('color', skin);
+    glove.setAttribute('visible', !!worn('Skins'));
+  });
+  const earth = !!ball && ball[0] === 'earth', el = document.querySelector('#ball');
+  const rainbow = !!ball && ball[0] === 'rainbowb';
+  el.setAttribute('color', earth || rainbow || !ball ? '#ffffff' : ball[3]);
+  const mesh = el.getObject3D && el.getObject3D('mesh');
+  if (mesh) { mesh.material.map = earth ? earthTexture() : rainbow ? rainbowTexture() : null; mesh.material.needsUpdate = true; }
+}
+function buildShop() {
+  const scene = document.querySelector('a-scene');
+  const board = make(scene, 'a-entity', { position: '9.3 2.5 0', rotation: '0 -90 0' });
+  make(board, 'a-plane', { width: 4, height: 2.7, color: '#ffffff' });
+  const title = make(board, 'a-text', { value: '', align: 'center', position: '0 1.15 0.02', width: 3.5, color: '#10231a' });
+  let tab = 'Hats', page = 0, items = null, message = '';
+  function button(parent, label, x, y, w, color, action) {
+    const b = make(parent, 'a-plane', { class: 'btn', position: `${x} ${y} 0.03`, width: w, height: 0.28, color });
+    make(b, 'a-text', { value: label, align: 'center', position: '0 0 0.01', width: 2.2, color: '#ffffff' });
+    b.addEventListener('click', action);
+  }
+  function draw() {
+    title.setAttribute('value', 'SHOP    Coins: ' + stats.coins);
+    if (items) items.remove();
+    items = make(board, 'a-entity', {});
+    const pages = Math.ceil(SHOP[tab].length / 4);
+    if (pages > 1) button(items, 'More  ' + (page + 1) + '/' + pages, 1.15, -1.17, 1.1, '#8a5a2b', () => { page = (page + 1) % pages; message = ''; draw(); });
+    SHOP[tab].slice(page * 4, page * 4 + 4).forEach((item, i) => {
+      const [id, name, price, color] = item, y = 0.3 - i * 0.37;
+      const owned = (stats.owned || []).includes(id), on = (stats.wear || {})[tab] === id;
+      make(items, 'a-circle', { position: `-1.65 ${y} 0.03`, radius: 0.12, color });
+      make(items, 'a-text', { value: name, position: `-1.4 ${y} 0.03`, width: 2.4, color: '#10231a' });
+      const locked = id === 'earth' && getRank().name !== 'Champion';
+      const label = locked ? 'Champions' : on ? 'Take off' : owned ? 'Wear' : price ? 'Buy ' + price : 'Free';
+      button(items, label, 1.15, y, 1.1, locked ? '#777777' : on ? '#c0262d' : owned ? '#3fae29' : '#2d7dff', () => {
+        if (locked) { message = 'Reach Champion (48 wins)'; draw(); return; }
+        stats.owned = stats.owned || []; stats.wear = stats.wear || {};
+        message = '';
+        if (on) delete stats.wear[tab];
+        else if (owned) stats.wear[tab] = id;
+        else if (stats.coins >= price) { stats.coins -= price; stats.owned.push(id); stats.wear[tab] = id; }
+        else message = 'You need ' + (price - stats.coins) + ' more coins';
+        saveProfile(); showProfile(); dress(); draw();
+      });
+    });
+    make(items, 'a-text', { value: message || 'Win matches to earn coins', align: 'center', position: '-0.6 -1.18 0.03', width: 2.2, color: '#c0262d' });
+  }
+  Object.keys(SHOP).forEach((name, i) => button(board, name, -1.56 + i * 0.78, 0.75, 0.74, '#8a5a2b', () => { tab = name; page = 0; message = ''; draw(); }));
+  make(scene, 'a-entity', { id: 'model', position: '8.6 0 3.2', rotation: '0 -110 0' });
+  scene.addEventListener('goal-scored', draw);
+  draw(); dress();
+}
+
+function showProfile() {
+  const r = getRank(), badge = document.querySelector('#badge');
+  if (badge) badge.setAttribute('color', r.color);
+  const lines = showingMail ? ['MESSAGES', '', 'Welcome to GreatSoccer!', '', 'Press Messages', 'to go back.']
+    : [cleanName(stats.name || 'Light'), 'Rank: ' + r.name, r.next, 'Level ' + (1 + Math.floor(stats.goals / 5)), 'Coins: ' + stats.coins, '',
+       'SOCCER RECORDS', 'Goals scored: ' + stats.goals, 'Own goals: ' + stats.own, 'Wins: ' + (stats.wins || 0), 'Win +5  Lose -25 coins'];
+  document.querySelector('#profile').setAttribute('value', lines.join('\n'));
+}
+
+// bad words in names are covered with stars, even with repeated letters or numbers swapped in
+const BAD_WORDS = ['fuck', 'fuk', 'shit', 'bitch', 'cunt', 'dick', 'cock', 'pussy', 'penis', 'vagina', 'porn', 'sex', 'whore', 'slut', 'bastard', 'asshole', 'nigger', 'nigga', 'faggot', 'retard', 'nazi'];
+function cleanName(name) {
+  const swaps = { 0: 'o', 1: 'i', 3: 'e', 4: 'a', 5: 's', 7: 't', 8: 'b' };
+  const plain = name.toLowerCase().replace(/[013457 8]/g, c => swaps[c] || c);
+  const out = [...name];
+  BAD_WORDS.forEach(word => {
+    // "ss" needs two letters, so a name like Niger is left alone
+    const pattern = new RegExp([...word.matchAll(/(.)\1*/g)].map(m => m[1] + '{' + m[0].length + ',}').join(''), 'g');
+    for (const hit of plain.matchAll(pattern)) out.fill('*', hit.index, hit.index + hit[0].length);
+  });
+  if (plain === 'ass' || plain === 'rape') out.fill('*');
+  return out.join('');
+}
+
+// floating keyboard, because the headset's own keyboard may not open inside VR
+function openKeyboard() {
+  if (document.querySelector('#keys')) return;
+  const scene = document.querySelector('a-scene');
+  function add(parent, tag, attrs) {
+    const e = document.createElement(tag);
+    Object.entries(attrs).forEach(([k, v]) => e.setAttribute(k, v));
+    parent.appendChild(e);
+    return e;
+  }
+  const board = add(scene, 'a-entity', { id: 'keys', position: '0 2.1 -2.4' });
+  add(board, 'a-plane', { class: 'btn', width: 2.3, height: 1.5, color: '#10231a' });
+  let name = '';
+  const shown = add(board, 'a-text', { value: 'Type your name', align: 'center', position: '0 0.58 0.02', width: 2.5, color: '#ffd23f' });
+  const show = () => shown.setAttribute('value', cleanName(name) || 'Type your name');
+  function key(label, x, y, w, action) {
+    const k = add(board, 'a-plane', { class: 'btn', width: w, height: 0.18, position: `${x} ${y} 0.05`, color: '#2d7dff' });
+    add(k, 'a-text', { value: label, align: 'center', position: '0 0 0.01', width: 2.2, color: '#ffffff' });
+    k.addEventListener('click', e => { e.stopPropagation(); action(); });
+  }
+  ['1234567890', 'QWERTYUIOP', 'ASDFGHJKL', 'ZXCVBNM'].forEach((row, r) => [...row].forEach((c, i) =>
+    key(c, (i - (row.length - 1) / 2) * 0.21, 0.34 - r * 0.22, 0.19, () => {
+      if (name.length < 20) name += name ? c.toLowerCase() : c;
+      show();
+    })));
+  key('Delete', -0.7, -0.58, 0.6, () => { name = name.slice(0, -1); show(); });
+  key('Cancel', 0, -0.58, 0.6, () => board.remove());
+  key('Save', 0.7, -0.58, 0.6, () => {
+    if (!name) return;
+    stats.name = cleanName(name); saveProfile(); showProfile(); board.remove();
+  });
+}
+
+function buildMenu() {
+  const scene = document.querySelector('a-scene');
+  function add(parent, tag, attrs) {
+    const e = document.createElement(tag);
+    Object.entries(attrs).forEach(([k, v]) => e.setAttribute(k, v));
+    parent.appendChild(e);
+    return e;
+  }
+  function panel(x, z, turn, title, color) {
+    const g = add(scene, 'a-entity', { position: `${x} 2.3 ${z}`, rotation: `0 ${turn} 0` });
+    add(g, 'a-plane', { width: 2, height: 2.4, color: '#ffffff' });
+    add(g, 'a-plane', { width: 1.5, height: 0.3, position: '0 1.35 0.01', color });
+    add(g, 'a-text', { value: title, align: 'center', position: '0 1.35 0.02', width: 3.5, color: '#ffffff' });
+    return g;
+  }
+  function text(g, value, y) { add(g, 'a-text', { value, align: 'center', position: `0 ${y} 0.02`, width: 2.2, color: '#10231a' }); }
+  function button(g, label, y, action) {
+    const b = add(g, 'a-plane', { class: 'btn', width: 1.5, height: 0.26, position: `0 ${y} 0.02`, color: '#2d7dff' });
+    add(b, 'a-text', { value: label, align: 'center', position: '0 0 0.01', width: 2.2, color: '#ffffff' });
+    b.addEventListener('click', action);
+    return b;
+  }
+  const me = panel(-2.3, -3, 30, 'PROFILE', '#0f9bb5');
+  const info = add(me, 'a-text', { id: 'profile', value: '', align: 'center', position: '0 0.15 0.02', width: 2.3, color: '#10231a' });
+  const medal = document.createElement('a-circle');
+  Object.entries({ id: 'badge', radius: 0.17, segments: 6, position: '-0.75 0.95 0.03', color: '#b06a2c' }).forEach(([k, v]) => medal.setAttribute(k, v));
+  me.appendChild(medal);
+  info.addEventListener('loaded', showProfile);
+  button(me, 'Change Name', -0.65, openKeyboard);
+  button(me, 'Messages', -0.98, () => { showingMail = !showingMail; showProfile(); });
+
+  const play = panel(0, -3.5, 0, 'MATCHES', '#3fae29');
+  const note = 'Online rooms are\nnot connected yet';
+  const heading = document.createElement('a-text');
+  Object.entries({ align: 'center', position: '0 0.95 0.02', width: 2.2, color: '#10231a' }).forEach(([k, v]) => heading.setAttribute(k, v));
+  play.appendChild(heading);
+  // every rank has its own 1v1, 2v2 and 3v3 lobby
+  const tier = () => getRank().name.split(' ')[0];
+  const showTier = () => { heading.setAttribute('value', tier() + ' lobbies'); status.setAttribute('value', ''); };
+  const status = add(play, 'a-text', { value: '', align: 'center', position: '0 -0.9 0.02', width: 2.2, color: '#c0262d' });
+  [['1 vs 1', 2], ['2 vs 2', 4], ['3 vs 3', 6]].forEach(([mode, size], i) => button(play, mode, 0.55 - i * 0.35,
+    () => status.setAttribute('value', tier() + ' ' + mode + ' lobby (' + size + ' players)\n' + note)));
+  button(play, 'Private Room', -0.5, () => status.setAttribute('value', 'Private Room:\n' + note));
+  scene.addEventListener('goal-scored', showTier);
+  showTier();
+
+  const solo = panel(2.3, -3, -30, 'SINGLE PLAYER', '#a83fd0');
+  const help = add(solo, 'a-text', { value: '', align: 'center', position: '0 -0.6 0.02', width: 2, color: '#10231a' });
+  button(solo, 'Tutorial', 0.6, () => help.setAttribute('value', 'Push the ground with\nyour hands to move.\nScore in the red goal.\nB button: back to spawn\nA or X: dash'));
+  button(solo, 'Free Practice', 0.15, () => {
+    document.querySelector('#rig').object3D.position.set(0, 0, -117);
+    document.querySelector('a-scene').components.gorilla.vel.set(0, 0, 0);
+    document.querySelector('#ball').object3D.position.set(0, 0.25, -122);
+    const game = document.querySelector('a-scene').components.game;
+    game.cancel();
+  });
+}
+
+// put the player back on the log (B button)
+function toSpawn() {
+  const rig = document.querySelector('#rig').object3D, head = document.querySelector('#head').object3D;
+  rig.position.set(-head.position.x, 0.8, -head.position.z);
+  document.querySelector('a-scene').components.gorilla.dashing = 0;
+  document.querySelector('a-scene').components.gorilla.vel.set(0, 0, 0);
+  // leaving the pitch cancels the match
+  document.querySelector('a-scene').components.game.cancel();
+}
+AFRAME.registerComponent('spawn-button', { init() { this.el.addEventListener('bbuttondown', toSpawn); } });
+
+AFRAME.registerComponent('game', {
+  init() {
+    this.v = new THREE.Vector3(); this.score = [0, 0]; this.prev = {}; this.wait = 0;
+  },
+  draw(result) {
+    if (this.pens) {
+      document.querySelector('#score').setAttribute('value', result + '\n\nPENALTIES\nBLUE ' + this.pens.blue + ' - ' + this.pens.red + ' RED');
+      return;
+    }
+    const sec = Math.ceil(this.left || 180);   // seconds left
+    const clock = Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0');
+    this.shown = sec;
+    document.querySelector('#score').setAttribute('value', (result ? result + '\n' : '') + 'BLUE ' + this.score[0] + ' - ' + this.score[1] + ' RED\n\n' + (this.overtime ? 'OVERTIME ' : 'TIME ') + clock);
+  },
+  // a tie goes to 1 minute of overtime, then a penalty shootout
+  finish() {
+    const [blue, red] = this.score;
+    if (blue !== red) return this.end(blue > red, blue + ' - ' + red);
+    this.resetBall();
+    if (!this.overtime) { this.overtime = true; this.left = 60; this.draw('OVERTIME!'); return; }
+    this.left = 0;
+    this.pens = { blue: 0, red: 0, blueTaken: 0, redTaken: 0 };
+    this.nextKick(true, 'PENALTY SHOOTOUT!');
+  },
+  resetBall() {
+    document.querySelector('#ball').object3D.position.set(0, 0.25, -122); this.v.set(0, 0, 0);
+  },
+  cancel() {
+    this.score = [0, 0]; this.left = 0; this.overtime = false; this.pens = null;
+    if (this.keeper) this.keeper.setAttribute('visible', false);
+    this.resetBall(); this.draw('');
+  },
+  end(won, finalScore) {
+    // every win is +5 coins and every loss is -25, never going below 0
+    // rank only changes with real players
+    const before = stats.coins;
+    stats.coins = Math.max(0, stats.coins + (won ? 5 : -25));
+    const change = stats.coins - before;
+    let result = won ? 'YOU WIN!' : 'RED WINS';
+    if (change) result += ' ' + (change > 0 ? '+' : '') + change + ' coins';
+    // this.ranked is for online matches; solo games never set it
+    if (this.ranked) rankedResult(won);
+    this.cancel();
+    saveProfile(); showProfile(); this.draw(result + '\n(' + finalScore + ')\n' + (this.ranked ? getRank().name : 'Practice: no rank')); this.el.emit('goal-scored');
+  },
+  moveTo(x, z) {
+    this.el.components.gorilla.dashing = 0;
+    const rig = document.querySelector('#rig').object3D, head = document.querySelector('#head').object3D.position;
+    rig.position.set(x - head.x, 0, z - head.z);
+    this.el.components.gorilla.vel.set(0, 0, 0);
+  },
+  // your kicks are at the red goal; on red's kicks you are the goalkeeper
+  nextKick(yours, message) {
+    const k = this.pens;
+    Object.assign(k, { yours, t: 0, live: false, wait: 0 });
+    if (!this.keeper) {
+      this.keeper = document.createElement('a-box');
+      Object.entries({ width: 0.9, height: 1.5, depth: 0.2, color: '#e8483f' }).forEach(([n, val]) => this.keeper.setAttribute(n, val));
+      this.el.appendChild(this.keeper);
+    }
+    this.keeper.setAttribute('visible', yours);
+    this.keeper.setAttribute('position', '0 0.75 -131.4');
+    document.querySelector('#ball').object3D.position.set(0, 0.25, yours ? -128 : -118);
+    this.v.set(0, 0, 0);
+    this.moveTo(0, yours ? -126.6 : -112.8);
+    this.draw(message + '\n' + (yours ? 'Your kick!' : 'Save it!'));
+  },
+  penTick(dt, ball) {
+    const k = this.pens, v = this.v;
+    if (k.wait > 0) {
+      k.wait -= dt; v.set(0, 0, 0);
+      if (k.wait <= 0) this.nextKick(!k.yours, k.last);
+      return;
+    }
+    k.t += dt;
+    if (k.yours) {
+      const x = Math.sin(k.t * 1.8) * 1.4;
+      if (this.keeper.object3D) this.keeper.object3D.position.x = x;
+      if (Math.hypot(v.x, v.z) > 1) k.live = true;
+      if (ball.z < -131.2 && ball.y < 1.8 && Math.abs(ball.x - x) < 0.65) return this.kickDone(false);
+      if (ball.z < -131.7) return this.kickDone(Math.abs(ball.x) < 2 && ball.y < 2);
+      if (k.t > 15 || (k.live && Math.hypot(v.x, v.z) < 0.5)) this.kickDone(false);
+    } else {
+      if (!k.live) {
+        // wait 2 seconds, then red shoots
+        v.set(0, 0, 0); ball.set(0, 0.25, -118);
+        if (k.t > 2) {
+          const T = 0.9, tx = Math.random() * 3.4 - 1.7, ty = 0.3 + Math.random() * 1.3;
+          v.set(tx / T, (ty - 0.25 + 4.9 * T * T) / T, 6 / T); k.live = true;
+        }
+        return;
+      }
+      if (ball.z > -112.1) return this.kickDone(Math.abs(ball.x) < 2 && ball.y < 2);
+      if (v.z < 0 || k.t > 6) this.kickDone(false);
+    }
+  },
+  kickDone(scored) {
+    const k = this.pens, side = k.yours ? 'blue' : 'red';
+    k[side + 'Taken']++; if (scored) k[side]++;
+    // 5 kicks each, then one each until someone is ahead
+    const blueLeft = Math.max(0, 5 - k.blueTaken), redLeft = Math.max(0, 5 - k.redTaken);
+    const even = k.blueTaken === k.redTaken;
+    let won = null;
+    if (k.blueTaken <= 5 && k.redTaken <= 5) {
+      if (k.blue > k.red + redLeft) won = true;
+      if (k.red > k.blue + blueLeft) won = false;
+    } else if (even && k.blue !== k.red) won = k.blue > k.red;
+    if (won !== null) return this.end(won, 'penalties ' + k.blue + ' - ' + k.red);
+    k.wait = 2; k.last = scored ? 'GOAL!' : 'SAVED / MISSED';
+    this.draw(k.last);
+  },
+  tick(time, ms) {
+    // the 3 minute clock runs once the ball has been touched
+    if (this.left > 0) {
+      this.left -= ms / 1000;
+      if (this.left <= 0) this.finish();
+      else if (Math.ceil(this.left) !== this.shown) this.draw('');
+    }
+    const dt = Math.min(ms, 50) / 1000;
+    if (!dt) return;
+    const ball = document.querySelector('#ball').object3D.position, v = this.v;
+    // kick with your body (feet) or either hand
+    ['head', 'left', 'right'].forEach(id => {
+      const p = document.getElementById(id).object3D.getWorldPosition(new THREE.Vector3());
+      const last = this.prev[id] || p.clone();
+      const speed = p.clone().sub(last).divideScalar(dt);
+      this.prev[id] = p.clone();
+      const d = ball.clone().sub(p);
+      if (id === 'head') d.y = 0;
+      const reach = id === 'head' ? 0.6 : 0.4;
+      if (d.length() < reach) {
+        if (this.pens) { if (this.pens.yours) this.pens.live = true; }
+        else if (!this.left) { this.left = 180; this.draw(''); }
+        d.y = 0; d.normalize();
+        v.copy(d).multiplyScalar(3 + Math.min(speed.length(), 6) * 1.5);
+        v.y = 2;
+        ball.addScaledVector(d, 0.1);
+      }
+    });
+    v.y -= 9.8 * dt;
+    const roll = Math.hypot(v.x, v.z);
+    if (roll > 0.05) document.querySelector('#ball').object3D.rotateOnWorldAxis(new THREE.Vector3(v.z / roll, 0, -v.x / roll), roll * dt / 0.25);
+    ball.addScaledVector(v, dt);
+    if (ball.y < 0.25) { ball.y = 0.25; v.y = Math.abs(v.y) > 1 ? -v.y * 0.6 : 0; v.x *= 1 - 0.8 * dt; v.z *= 1 - 0.8 * dt; }
+    if (this.pens) return this.penTick(dt, ball);
+    // pitch borders: x from -8 to 8, z from -132 to -112
+    // the corners are open: a ball that goes out there is set up for a corner kick
+    const corner = Math.abs(ball.x) > 6.5 && Math.abs(ball.z + 122) > 8.5;
+    if (corner) {
+      if (Math.abs(ball.x) > 8.2 || Math.abs(ball.z + 122) > 10.2) {
+        ball.set(Math.sign(ball.x) * 7.4, 0.25, -122 + Math.sign(ball.z + 122) * 9.4);
+        v.set(0, 0, 0);
+        this.draw('CORNER KICK!');
+      }
+      return;
+    }
+    if (Math.abs(ball.x) > 7.7) { ball.x = Math.sign(ball.x) * 7.7; v.x *= -0.8; }
+    const goal = Math.abs(ball.x) < 2 && ball.y < 2;
+    if (ball.z < -131.7 || ball.z > -112.3) {
+      if (goal) {
+        this.score[ball.z < -122 ? 0 : 1]++;
+        if (ball.z < -122) { stats.goals++; } else stats.own++;
+        // first team to 5 goals ends the match early
+        saveProfile(); showProfile(); this.el.emit('goal-scored');
+        if (this.score[0] === 5 || this.score[1] === 5) this.finish(); else this.draw('');
+        ball.set(0, 0.25, -122); v.set(0, 0, 0);
+      } else { ball.z = ball.z < -122 ? -131.7 : -112.3; v.z *= -0.8; }
+    }
+  }
+});
+
+window.addEventListener('DOMContentLoaded', () => {
+  // VR only: the block screen goes away only if this device can run VR
+  if (navigator.xr) navigator.xr.isSessionSupported('immersive-vr')
+    .then(ok => { if (ok) document.querySelector('#vronly').remove(); })
+    .catch(() => {});
+  buildMenu();
+  buildPodium();
+  buildRankBoard();
+  buildLobbyExit();
+  buildBronzeField();
+  buildStadium();
+  const sc = document.querySelector('a-scene');
+  if (sc.hasLoaded) buildShop(); else sc.addEventListener('loaded', buildShop);
+  const scene = document.querySelector('a-scene');
+  function box(x, y, z, w, h, d, color) {
+    const e = document.createElement('a-box');
+    Object.entries({ position: `${x} ${y} ${z}`, width: w, height: h, depth: d, color }).forEach(([k, val]) => e.setAttribute(k, val));
+    scene.appendChild(e);
+  }
+  // side borders (low so you can step in)
+  box(-8, .5, -122, .2, 1, 17, '#cfe8ff'); box(8, .5, -122, .2, 1, 17, '#cfe8ff');
+  // white lines around the edge of the pitch
+  [-7.8, 7.8].forEach(x => box(x, .03, -122, .12, .02, 19.6, '#ffffff'));
+  [-131.8, -112.2].forEach(z => box(0, .03, z, 15.6, .02, .12, '#ffffff'));
+  // end borders and goals
+  [[-132, '#e8483f'], [-112, '#2d7dff']].forEach(([z, c]) => {
+    box(-4.25, .5, z, 4.5, 1, .2, '#cfe8ff'); box(4.25, .5, z, 4.5, 1, .2, '#cfe8ff');
+    box(-2, 1, z, .15, 2, .15, c); box(2, 1, z, .15, 2, .15, c); box(0, 2, z, 4.15, .15, .15, c);
+  });
+  // shop stall
+  box(10, .5, 0, 1, 1, 4, '#8a5a2b'); box(11, 3, 0, 3, .2, 5, '#ffd23f');
+  box(12, 1.5, -2.3, .2, 3, .2, '#8a5a2b'); box(12, 1.5, 2.3, .2, 3, .2, '#8a5a2b');
+});
+</script>
+</head>
+<body>
+<div id="vronly" style="position:fixed;inset:0;z-index:100000;display:flex;align-items:center;justify-content:center;text-align:center;background:#10231a;color:#ffd23f;font:bold 32px sans-serif;padding:16px">GreatSoccer is VR only.<br>Open it on a VR headset to play.</div>
+<a-scene game gorilla>
+  <a-sky color="#8fd3ff"></a-sky>
+  <a-plane rotation="-90 0 0" width="400" height="400" color="#4caf50"></a-plane>
+  <a-plane rotation="-90 0 0" position="0 0.01 -122" width="16" height="20" color="#2f8a4a"></a-plane>
+  <a-circle rotation="-90 0 0" position="0 0.02 0" radius="4" color="#c9c9d6"></a-circle>
+  <a-text value="GreatSoccer" position="0 7 -8" align="center" width="20" color="#10231a"></a-text>
+  <a-plane position="9.6 2.6 -122" rotation="0 -90 0" width="7" height="3" color="#10231a"></a-plane>
+  <a-text id="score" value="BLUE 0 - 0 RED
+
+TIME 3:00" position="9.55 2.6 -122" rotation="0 -90 0" align="center" width="13" color="#ffd23f"></a-text>
+  <a-cylinder position="0 0.4 0" rotation="0 0 90" radius="0.4" height="4" color="#7a4a24"></a-cylinder>
+  <a-circle position="2.01 0.4 0" rotation="0 90 0" radius="0.4" color="#d9a86c"></a-circle>
+  <a-circle position="-2.01 0.4 0" rotation="0 -90 0" radius="0.4" color="#d9a86c"></a-circle>
+  <a-sphere id="ball" radius="0.25" position="0 0.25 -122" color="#ffffff"></a-sphere>
+  <a-entity id="rig" position="0 0.8 0">
+    <a-camera id="head" position="0 1.6 0" wasd-controls="enabled: false">
+        <a-text id="dash" value="DASH READY" align="center" position="0 -0.35 -1" width="1" color="#10231a"></a-text>
+      </a-camera>
+    <a-entity id="left" hand-controls="hand: left" dash-button></a-entity>
+    <a-entity id="right" hand-controls="hand: right" laser-controls="hand: right" raycaster="objects: .btn; far: 12" spawn-button dash-button></a-entity>
+  </a-entity>
+</a-scene>
+</body>
+</html>
